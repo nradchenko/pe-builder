@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/nradchenko/pe-builder/internal/buildinfo"
+	"github.com/nradchenko/pe-builder/pewalk"
 	"github.com/nradchenko/pe-builder/plugins"
 	"github.com/nradchenko/pe-builder/source"
 )
@@ -39,7 +40,8 @@ func buildOrigin(plugin string) string { return "build:" + plugin }
 //     built in place, since an embedded or vendored plugin directory is read-only;
 //  3. Command (default "make") runs there;
 //  4. every file in Produces must exist afterward AND, when it is a PE image, be built for
-//     arch — see checkMachine — and becomes a plugin-built origin.
+//     arch — see checkMachine — and import no UCRT module — see checkCRT — and becomes a
+//     plugin-built origin.
 //
 // arch is the architecture being built for; it is what the produced images are checked
 // against. An empty value resolves to the default architecture.
@@ -116,6 +118,9 @@ func RunBuild(ctx context.Context, d *Discovered, workRoot, arch string) (*Built
 			return nil, fmt.Errorf("plugin %q: build did not produce %q", d.Name, name)
 		}
 		if err := checkMachine(path, name, source.ResolveArch(arch)); err != nil {
+			return nil, fmt.Errorf("plugin %q: %w", d.Name, err)
+		}
+		if err := checkCRT(path, name); err != nil {
 			return nil, fmt.Errorf("plugin %q: %w", d.Name, err)
 		}
 		produces[strings.ToLower(name)] = true
@@ -231,6 +236,43 @@ func checkMachine(path, name, arch string) error {
 	return fmt.Errorf("build produced %q for the wrong architecture: PE machine 0x%04x, "+
 		"expected 0x%04x for %s (a stale output from an earlier build, or a Makefile that "+
 		"ignores the architecture)", name, got, want, arch)
+}
+
+// ucrtPrefix is the module-name prefix the Universal CRT is split into on Windows
+// ("api-ms-win-crt-runtime-l1-1-0.dll", etc.). Windows XP and Server 2003, the systems
+// pe-builder builds for, ship no such modules.
+const ucrtPrefix = "api-ms-win-crt-"
+
+// checkCRT fails a build whose output imports the Universal CRT (api-ms-win-crt-*.dll).
+//
+// A MinGW-w64 toolchain whose CRT defaults to UCRT (Arch's mingw-w64-crt, MSYS2's UCRT64
+// environment) links those modules unless the build pins XP's system msvcrt.dll with
+// -mcrtdll=msvcrt-os, which the plugin Makefiles do through common.mk's CRTFLAGS. Checking
+// the produced image catches what the flag cannot: a toolchain old enough to lack
+// -mcrtdll, or a Makefile that forgets the flag. Freestanding outputs (the drivers,
+// peshut.dll) import no CRT and pass, as do non-PE outputs and images whose imports
+// cannot be parsed — like checkMachine, this rejects only what it can positively see.
+//
+// path is the resolved output (see producedPath); name is only used to name it in the
+// error.
+func checkCRT(path, name string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	static, delay, err := pewalk.ImportTables(data)
+	if err != nil {
+		return nil
+	}
+	for _, mod := range append(static, delay...) {
+		if strings.HasPrefix(mod, ucrtPrefix) {
+			return fmt.Errorf("build produced %q importing %s, which Windows XP and "+
+				"Server 2003 do not have (the Universal CRT was linked instead of the "+
+				"system msvcrt.dll; pin it with -mcrtdll=msvcrt-os, as common.mk's "+
+				"CRTFLAGS does)", name, mod)
+		}
+	}
+	return nil
 }
 
 // producedPath returns the path the build wrote name to inside dir, and whether it wrote

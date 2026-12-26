@@ -18,6 +18,14 @@ import (
 // The parse outcome we care about is already surfaced through the returned error.
 var silentLogger = log.NewStdLogger(io.Discard)
 
+// ImportTables returns the static and delay-load import module names of the PE image in
+// data as two sorted, de-duplicated sets of bare lowercased file names. It exposes the
+// same parse a [Source] walk uses for callers that hold a binary's bytes directly;
+// malformed headers degrade to an error rather than a panic.
+func ImportTables(data []byte) (static, delay []string, err error) {
+	return importTables(data)
+}
+
 // importTables parses PE image bytes once and returns its static and delay-load
 // import tables as two separate sorted, de-duplicated name sets. Names are
 // canonicalized to their bare lowercased file name.

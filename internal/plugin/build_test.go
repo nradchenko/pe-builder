@@ -375,6 +375,95 @@ func fakePE(machine uint16) []byte {
 	return b
 }
 
+// peWithImports returns a minimal, self-authored PE32 image whose static import table names
+// modules — enough for checkCRT to read. It mirrors the fixture pewalk's tests use: one
+// .idata section holding the import descriptors, their thunks, and the DLL names.
+func peWithImports(modules ...string) []byte {
+	const (
+		peOff      = 0x40
+		sectionRVA = 0x1000
+		rawStart   = 0x200
+		optHdrSize = 0xE0
+	)
+	idtSize := (len(modules) + 1) * 20
+	heapRVA := uint32(sectionRVA + idtSize)
+
+	var heap []byte
+	appendDLL := func(mod string) (thunkRVA, nameRVA uint32) {
+		hintRVA := heapRVA + uint32(len(heap))
+		heap = append(heap, 0, 0) // hint
+		heap = append(heap, mod...)
+		heap = append(heap, 0)
+		if len(heap)%2 == 1 {
+			heap = append(heap, 0)
+		}
+		thunkRVA = heapRVA + uint32(len(heap))
+		heap = binary.LittleEndian.AppendUint32(heap, hintRVA)
+		heap = binary.LittleEndian.AppendUint32(heap, 0)
+		nameRVA = heapRVA + uint32(len(heap))
+		heap = append(heap, mod...)
+		heap = append(heap, 0)
+		if len(heap)%2 == 1 {
+			heap = append(heap, 0)
+		}
+		return thunkRVA, nameRVA
+	}
+
+	var idt []byte
+	for _, mod := range modules {
+		thunkRVA, nameRVA := appendDLL(mod)
+		idt = binary.LittleEndian.AppendUint32(idt, thunkRVA) // OriginalFirstThunk
+		idt = binary.LittleEndian.AppendUint32(idt, 0)        // TimeDateStamp
+		idt = binary.LittleEndian.AppendUint32(idt, 0)        // ForwarderChain
+		idt = binary.LittleEndian.AppendUint32(idt, nameRVA)  // Name
+		idt = binary.LittleEndian.AppendUint32(idt, thunkRVA) // FirstThunk
+	}
+	idt = append(idt, make([]byte, 20)...) // null descriptor
+	idata := append(idt, heap...)
+
+	rawSize := (uint32(len(idata)) + rawStart - 1) &^ uint32(rawStart-1)
+	buf := make([]byte, rawStart+int(rawSize))
+
+	buf[0], buf[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:], peOff)
+	copy(buf[peOff:], "PE\x00\x00")
+	coff := peOff + 4
+	binary.LittleEndian.PutUint16(buf[coff:], 0x014c) // Machine i386
+	binary.LittleEndian.PutUint16(buf[coff+2:], 1)    // NumberOfSections
+	binary.LittleEndian.PutUint16(buf[coff+16:], optHdrSize)
+	binary.LittleEndian.PutUint16(buf[coff+18:], 0x0102) // EXECUTABLE_IMAGE | 32BIT_MACHINE
+
+	opt := coff + 20
+	binary.LittleEndian.PutUint16(buf[opt:], 0x010b) // Magic PE32
+	binary.LittleEndian.PutUint32(buf[opt+16:], sectionRVA)
+	binary.LittleEndian.PutUint32(buf[opt+20:], sectionRVA)
+	binary.LittleEndian.PutUint32(buf[opt+28:], 0x400000) // ImageBase
+	binary.LittleEndian.PutUint32(buf[opt+32:], 0x1000)   // SectionAlignment
+	binary.LittleEndian.PutUint32(buf[opt+36:], rawStart) // FileAlignment
+	binary.LittleEndian.PutUint16(buf[opt+40:], 4)        // MajorOperatingSystemVersion
+	binary.LittleEndian.PutUint16(buf[opt+48:], 4)        // MajorSubsystemVersion
+	sizeOfImage := (sectionRVA + uint32(len(idata)) + 0xfff) &^ 0xfff
+	binary.LittleEndian.PutUint32(buf[opt+56:], sizeOfImage)
+	binary.LittleEndian.PutUint32(buf[opt+60:], rawStart) // SizeOfHeaders
+	binary.LittleEndian.PutUint16(buf[opt+68:], 3)        // Subsystem console
+	binary.LittleEndian.PutUint32(buf[opt+92:], 16)       // NumberOfRvaAndSizes
+
+	dirs := opt + 96
+	binary.LittleEndian.PutUint32(buf[dirs+8:], sectionRVA)       // import directory RVA
+	binary.LittleEndian.PutUint32(buf[dirs+12:], uint32(idtSize)) // import directory size
+
+	sec := opt + optHdrSize
+	copy(buf[sec:], ".idata\x00\x00")
+	binary.LittleEndian.PutUint32(buf[sec+8:], uint32(len(idata))) // VirtualSize
+	binary.LittleEndian.PutUint32(buf[sec+12:], sectionRVA)        // VirtualAddress
+	binary.LittleEndian.PutUint32(buf[sec+16:], rawSize)           // SizeOfRawData
+	binary.LittleEndian.PutUint32(buf[sec+20:], rawStart)          // PointerToRawData
+	binary.LittleEndian.PutUint32(buf[sec+36:], 0xC0000040)
+
+	copy(buf[rawStart:], idata)
+	return buf
+}
+
 // TestMachineForCoversEveryArch pins the two architecture lists together. checkMachine
 // returns nil for any architecture missing from machineFor, so adding one to
 // source.archFolders — the natural single place to add an architecture, and what decides
@@ -469,6 +558,54 @@ func TestRunBuildRejectsWrongArchOutput(t *testing.T) {
 			}
 			if !tt.wantErr && err != nil {
 				t.Errorf("a matching image was rejected: %v", err)
+			}
+		})
+	}
+}
+
+// TestRunBuildRejectsUCRTOutput checks that a produced PE importing the Universal CRT is
+// rejected while one importing the system msvcrt.dll (or no DLLs at all) builds. A
+// UCRT-default MinGW-w64 toolchain links api-ms-win-crt-*.dll unless the build pins
+// msvcrt with -mcrtdll=msvcrt-os; XP and Server 2003 lack those modules, so a binary
+// carrying them cannot load there. This is the backstop for a toolchain too old to know
+// the flag and for a plugin Makefile that forgets it.
+func TestRunBuildRejectsUCRTOutput(t *testing.T) {
+	for _, tt := range []struct {
+		name, module string
+		wantErr      bool
+	}{
+		{"UCRT import", "api-ms-win-crt-runtime-l1-1-0.dll", true},
+		{"UCRT import in another case", "API-MS-WIN-CRT-HEAP-L1-1-0.DLL", true},
+		{"system msvcrt import", "msvcrt.dll", false},
+		{"no imports", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var img []byte
+			if tt.module == "" {
+				img = peWithImports()
+			} else {
+				img = peWithImports(tt.module)
+			}
+			// Shipped in the plugin's directory and copied, so the build needs only sh.
+			d := buildPluginWithFile(t, "image.bin", img, BuildSpec{
+				Present:  true,
+				Requires: []string{"sh"},
+				Produces: []string{"out.exe"},
+				Command:  "cp image.bin out.exe",
+			})
+			_, err := RunBuild(context.Background(), d, t.TempDir(), "i386")
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("a binary importing %s was accepted", tt.module)
+				}
+				if !strings.Contains(err.Error(), "demo") ||
+					!strings.Contains(strings.ToLower(err.Error()), "api-ms-win-crt-") {
+					t.Errorf("error %q should name the plugin and the UCRT module", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("a binary importing %q was rejected: %v", tt.module, err)
 			}
 		})
 	}
