@@ -37,6 +37,9 @@ $(error no common.mk at pebuild/common.mk or ../.shared/common.mk)
 endif
 # -Wl,--no-insert-timestamp zeroes the PE TimeDateStamp for reproducible output.
 LDFLAGS := -Wl,--no-insert-timestamp
+# peshell.exe links a CRT, so it pins XP's system msvcrt.dll via CRTFLAGS (common.mk).
+# peshut.dll is freestanding (-nostdlib) and links no CRT, so it leaves the flag off.
+PESHELL_LDFLAGS := $(LDFLAGS) $(CRTFLAGS)
 
 # The two outputs need separate resource objects: they differ in FILETYPE (an EXE is VFT_APP, a
 # DLL is VFT_DLL) and in the name each reports as its own, so each gets its own generated header.
@@ -66,7 +69,7 @@ version-shut.o: $(VER_RC)
 	$(WINDRES) -I. -DVER_HEADER='\"verinfo-shut.h\"' $< -o $@
 
 peshell.exe: peshell.c startmenu.c startmenu.h version-shell.o
-	$(CC) -O2 -s -mwindows -Wall -Wextra $(LDFLAGS) -o $@ peshell.c startmenu.c version-shell.o -lole32 -luuid -lshell32 -ladvapi32 -lversion
+	$(CC) -O2 -s -mwindows -Wall -Wextra $(PESHELL_LDFLAGS) -o $@ peshell.c startmenu.c version-shell.o -lole32 -luuid -lshell32 -ladvapi32 -lversion
 
 # The resource object is data only — no code, no CRT reference — so it links into the
 # freestanding DLL without disturbing what PESHUT_FLAGS establishes.

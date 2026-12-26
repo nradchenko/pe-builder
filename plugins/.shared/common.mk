@@ -1,9 +1,9 @@
 # Copyright 2026 Nikita Radchenko
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build settings every build-capable plugin shares: how the toolchain programs are found, and
-# the attribution its binaries stamp into their Windows VERSIONINFO resource. A plugin includes
-# this rather than restating it:
+# Build settings every build-capable plugin shares: how the toolchain programs are found,
+# which C runtime user-mode binaries pin, and the attribution its binaries stamp into their
+# Windows VERSIONINFO resource. A plugin includes this rather than restating it:
 #
 #     include $(firstword $(wildcard pebuild/common.mk ../.shared/common.mk))
 #     ifndef PEBUILD_COMMON
@@ -65,6 +65,19 @@ $(error no MinGW-w64 toolchain for $(TRIPLE) on PATH — not found: $(MISSING). 
         put it on PATH)
 endif
 endif
+
+# --- C runtime ------------------------------------------------------------------------------
+#
+# Windows XP and Server 2003 have the system msvcrt.dll but no Universal CRT
+# (api-ms-win-crt-*.dll), which a MinGW-w64 toolchain configured with UCRT as its default CRT
+# (Arch's mingw-w64-crt, MSYS2's UCRT64 environment) links unless told otherwise. User-mode
+# plugins add $(CRTFLAGS) to their link flags; freestanding outputs (-nostdlib) link no CRT
+# and leave it off. -mcrtdll=msvcrt-os selects -lmsvcrt-os and defines the matching
+# __MSVCRT_VERSION__ for the headers. The option exists from GCC 14: earlier toolchains reject
+# it as unknown, but predate CRT selection and are msvcrt-default in the Debian/Ubuntu
+# packages docs/install.md documents, so probe for it rather than failing them. See
+# docs/plugins/conventions.md § User-mode binaries pin the system msvcrt.dll.
+CRTFLAGS := $(shell echo | $(CC) -mcrtdll=msvcrt-os -E -x c - >/dev/null 2>&1 && echo -mcrtdll=msvcrt-os)
 
 # --- Version resource -----------------------------------------------------------------------
 #

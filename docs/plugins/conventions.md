@@ -158,6 +158,28 @@ name wins where it exists. The plain name is taken only when the compiler on `PA
 `TRIPLE`, so `make ARCH=amd64` from a 32-bit environment stops at a missing program rather than
 building for the wrong architecture.
 
+## User-mode binaries pin the system msvcrt.dll
+
+Windows XP and Server 2003 ship `msvcrt.dll` but no Universal CRT, so a binary importing
+`api-ms-win-crt-*.dll` cannot load there. MinGW-w64 toolchains disagree on the default: Arch's
+`mingw-w64-crt` and MSYS2's UCRT64 environment link the UCRT, while the Debian/Ubuntu packages
+link `msvcrt`. Every user-mode plugin therefore adds `$(CRTFLAGS)` — provided by `common.mk` —
+to the link flags of each output that links a CRT:
+
+```make
+LDFLAGS := -Wl,--no-insert-timestamp $(CRTFLAGS)
+```
+
+`CRTFLAGS` passes `-mcrtdll=msvcrt-os`, which selects `-lmsvcrt-os` and defines the matching
+`__MSVCRT_VERSION__`; it is a no-op on an msvcrt-default toolchain. The option exists from GCC
+14, so `common.mk` probes for it and leaves it off on older toolchains — those predate CRT
+selection and are msvcrt-default in the distributions [`install.md`](../install.md) documents.
+
+Do not pass `CRTFLAGS` to a freestanding output — one linked with `-nostdlib -nodefaultlibs`,
+like the drivers and `peshut.dll` — because it links no CRT. `RunBuild` also checks every
+produced PE and rejects any importing `api-ms-win-crt-*`, so a Makefile that omits the flag
+fails the build instead of shipping a binary that cannot load.
+
 ## Kernel drivers locate the DDK headers
 
 A driver plugin compiles against MinGW-w64's DDK headers, which every toolchain keeps somewhere

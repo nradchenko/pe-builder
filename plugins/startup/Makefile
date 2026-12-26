@@ -30,7 +30,8 @@ ifndef PEBUILD_COMMON
 $(error no common.mk at pebuild/common.mk or ../.shared/common.mk)
 endif
 # -Wl,--no-insert-timestamp zeroes the PE TimeDateStamp for reproducible output.
-LDFLAGS := -Wl,--no-insert-timestamp
+# CRTFLAGS pins XP's system msvcrt.dll (see common.mk).
+LDFLAGS := -Wl,--no-insert-timestamp $(CRTFLAGS)
 CFLAGS  := -O2 -s -Wall -Wextra
 
 # The two outputs need separate resource objects: they differ in FILETYPE (an EXE is VFT_APP, a
